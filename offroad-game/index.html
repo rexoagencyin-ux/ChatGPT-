@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wild Terrain Off-Road</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #111;
+      font-family: Arial, sans-serif;
+    }
+
+    #hud {
+      position: fixed;
+      top: 18px;
+      left: 18px;
+      z-index: 10;
+      padding: 14px 18px;
+      color: white;
+      background: rgba(0, 0, 0, 0.55);
+      border: 1px solid rgba(255,255,255,.2);
+      border-radius: 12px;
+      line-height: 1.6;
+      backdrop-filter: blur(8px);
+      min-width: 230px;
+    }
+
+    #title {
+      font-size: 20px;
+      font-weight: bold;
+      color: #ffb13b;
+      margin-bottom: 4px;
+    }
+
+    #help {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      color: white;
+      background: rgba(0,0,0,.55);
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 14px;
+      text-align: center;
+    }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: white;
+      background: #15232c;
+      z-index: 20;
+      font-size: 24px;
+    }
+
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="loading">Loading Wild Terrain...</div>
+
+  <div id="hud">
+    <div id="title">WILD TERRAIN</div>
+    <div>Speed: <span id="speed">0</span> km/h</div>
+    <div>Surface: <span id="surface">GRAVEL</span></div>
+    <div>Camera: <span id="cameraName">CHASE</span></div>
+  </div>
+
+  <div id="help">
+    W / S = Accelerate &nbsp; A / D = Steer &nbsp;
+    Space = Handbrake &nbsp; C = Camera &nbsp; R = Reset
+  </div>
+
+  <script type="module">
+    import * as THREE from
+      "https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.module.js";
+
+    import { OrbitControls } from
+      "https://cdn.jsdelivr.net/npm/three@0.161.0/examples/jsm/controls/OrbitControls.js";
+
+    import * as CANNON from
+      "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js";
+
+    // -----------------------------------------------------
+    // Basic setup
+    // -----------------------------------------------------
+
+    const scene = new THREE.Scene();
+
+    scene.background = new THREE.Color(0x9bc9e7);
+    scene.fog = new THREE.Fog(0x9bc9e7, 90, 520);
+
+    const camera = new THREE.PerspectiveCamera(
+      65,
+      innerWidth / innerHeight,
+      0.1,
+      1000
+    );
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      shadowMap: true
+    });
+
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enabled = false;
+
+    // -----------------------------------------------------
+    // Lighting
+    // -----------------------------------------------------
+
+    const ambient = new THREE.HemisphereLight(
+      0xbde5ff,
+      0x3b3023,
+      2.1
+    );
+
+    scene.add(ambient);
+
+    const sun = new THREE.DirectionalLight(0xffe0af, 4.5);
+    sun.position.set(-100, 150, 80);
+    sun.castShadow = true;
+    sun.shadow.mapSize.width = 2048;
+    sun.shadow.mapSize.height = 2048;
+    sun.shadow.camera.left = -180;
+    sun.shadow.camera.right = 180;
+    sun.shadow.camera.top = 180;
+    sun.shadow.camera.bottom = -180;
+    scene.add(sun);
+
+    // -----------------------------------------------------
+    // Physics world
+    // -----------------------------------------------------
+
+    const world = new CANNON.World({
+      gravity: new CANNON.Vec3(0, -16, 0)
+    });
+
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.allowSleep = true;
+
+    const defaultMaterial = new CANNON.Material("default");
+
+    const groundContact = new CANNON.ContactMaterial(
+      defaultMaterial,
+      defaultMaterial,
+      {
+        friction: 0.85,
+        restitution: 0.05
+      }
+    );
+
+    world.addContactMaterial(groundContact);
+    world.defaultContactMaterial = groundContact;
+
+    // -----------------------------------------------------
+    // Procedural terrain
+    // -----------------------------------------------------
+
+    const terrainSize = 500;
+    const terrainSegments = 150;
+    const terrainGeometry = new THREE.PlaneGeometry(
+      terrainSize,
+      terrainSize,
+      terrainSegments,
+      terrainSegments
+    );
+
+    const positions = terrainGeometry.attributes.position;
+
+    function terrainHeight(x, z) {
+      const roadCenter =
+        Math.sin(z * 0.025) * 16 +
+        Math.sin(z * 0.009) * 26;
+
+      const roadDistance = Math.abs(x - roadCenter);
+
+      const hills =
+        Math.sin(x * 0.045 + z * 0.03) * 4.2 +
+        Math.cos(x * 0.09 - z * 0.018) * 3.1 +
+        Math.sin(x * 0.19 + z * 0.11) * 0.8;
+
+      const mountainRise = Math.max(0, roadDistance - 24) * 0.12;
+      const roadBlend = Math.min(1, Math.max(0, (roadDistance - 5) / 17));
+
+      return hills * roadBlend + mountainRise;
+    }
+
+    for (let i = 0; i < positions.count; i++) {
+      const x = positions.getX(i);
+      const z = positions.getY(i);
+      positions.setZ(i, terrainHeight(x, z));
+    }
+
+    terrainGeometry.rotateX(-Math.PI / 2);
+    terrainGeometry.computeVertexNormals();
+
+    const terrainMaterial = new THREE.MeshStandardMaterial({
+      color: 0x536b35,
+      roughness: 1
+    });
+
+    const terrainMesh = new THREE.Mesh(
+      terrainGeometry,
+      terrainMaterial
+    );
+
+    terrainMesh.receiveShadow = true;
+    scene.add(terrainMesh);
+
+    // Physics ground
+    const groundBody = new CANNON.Body({
+      mass: 0,
+      material: defaultMaterial,
+      shape: new CANNON.Plane()
+    });
+
+    groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    world.addBody(groundBody);
+
+    // -----------------------------------------------------
+    // Dirt road
+    // -----------------------------------------------------
+
+    const roadGeometry = new THREE.PlaneGeometry(
+      10,
+      terrainSize,
+      1,
+      100
+    );
+
+    const roadPositions = roadGeometry.attributes.position;
+
+    for (let i = 0; i < roadPositions.count; i++) {
+      const localZ = roadPositions.getY(i);
+      const localX = roadPositions.getX(i);
+
+      const center =
+        Math.sin(localZ * 0.025) * 16 +
+        Math.sin(localZ * 0.009) * 26;
+
+      roadPositions.setX(i, localX + center);
+      roadPositions.setZ(
+        i,
+        terrainHeight(localX + center, localZ) + 0.18
+      );
+    }
+
+    roadGeometry.rotateX(-Math.PI / 2);
+
+    const roadMaterial = new THREE.MeshStandardMaterial({
+      color: 0x79502f,
+      roughness: 1
+    });
+
+    const roadMesh = new THREE.Mesh(roadGeometry, roadMaterial);
+    roadMesh.receiveShadow = true;
+    scene.add(roadMesh);
+
+    // -----------------------------------------------------
+    // Trees
+    // -----------------------------------------------------
+
+    const treeGroup = new THREE.Group();
+    scene.add(treeGroup);
+
+    function createTree(x, z) {
+      const y = terrainHeight(x, z);
+
+      const tree = new THREE.Group();
+
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(.18, .26, 2.3, 8),
+        new THREE.MeshStandardMaterial({ color: 0x57311b })
+      );
+
+      trunk.position.y = 1.15;
+      trunk.castShadow = true;
+      tree.add(trunk);
+
+      for (let i = 0; i < 3; i++) {
+        const leaves = new THREE.Mesh(
+          new THREE.ConeGeometry(
+            1.6 - i * .35,
+            2.5,
+            8
+          ),
+          new THREE.MeshStandardMaterial({
+            color: i === 1 ? 0x1c5e31 : 0x174b29
+          })
+        );
+
+        leaves.position.y = 2.2 + i * 1.05;
+        leaves.castShadow = true;
+        tree.add(leaves);
+      }
+
+      tree.position.set(x, y, z);
+      treeGroup.add(tree);
+    }
+
+    for (let i = 0; i < 350; i++) {
+      const x = THREE.MathUtils.randFloatSpread(230);
+      const z = THREE.MathUtils.randFloatSpread(450);
+
+      const roadCenter =
+        Math.sin(z * 0.025) * 16 +
+        Math.sin(z * 0.009) * 26;
+
+      if (Math.abs(x - roadCenter) > 13) {
+        createTree(x, z);
+      }
+    }
+
+    // -----------------------------------------------------
+    // Car visual model
+    // -----------------------------------------------------
+
+    const carVisual = new THREE.Group();
+    scene.add(carVisual);
+
+    const orangeMaterial = new THREE.MeshStandardMaterial({
+      color: 0xd94d19,
+      metalness: .55,
+      roughness: .25
+    });
+
+    const blackMaterial = new THREE.MeshStandardMaterial({
+      color: 0x111316,
+      roughness: .5
+    });
+
+    const glassMaterial = new THREE.MeshStandardMaterial({
+      color: 0x163447,
+      metalness: .35,
+      roughness: .12
+    });
+
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(2.1, .7, 4.1),
+      orangeMaterial
+    );
+
+    body.position.y = 1.15;
+    body.castShadow = true;
+    carVisual.add(body);
+
+    const cabin = new THREE.Mesh(
+      new THREE.BoxGeometry(1.75, .75, 2.35),
+      glassMaterial
+    );
+
+    cabin.position.set(0, 1.7, -.25);
+    cabin.castShadow = true;
+    carVisual.add(cabin);
+
+    const hood = new THREE.Mesh(
+      new THREE.BoxGeometry(1.95, .18, 1.25),
+      orangeMaterial
+    );
+
+    hood.position.set(0, 1.58, 1.25);
+    hood.castShadow = true;
+    carVisual.add(hood);
+
+    const bumperFront = new THREE.Mesh(
+      new THREE.BoxGeometry(2.25, .28, .22),
+      blackMaterial
+    );
+
+    bumperFront.position.set(0, .82, 2.12);
+    carVisual.add(bumperFront);
+
+    const bumperRear = bumperFront.clone();
+    bumperRear.position.z = -2.12;
+    carVisual.add(bumperRear);
+
+    const wheels = [];
+
+    function createWheel(x, z) {
+      const wheel = new THREE.Group();
+
+      const tire = new THREE.Mesh(
+        new THREE.CylinderGeometry(.5, .5, .38, 24),
+        blackMaterial
+      );
+
+      tire.rotation.z = Math.PI / 2;
+      tire.castShadow = true;
+      wheel.add(tire);
+
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(.27, .27, .4, 20),
+        new THREE.MeshStandardMaterial({
+          color: 0xaeb7bd,
+          metalness: .8,
+          roughness: .25
+        })
+      );
+
+      rim.rotation.z = Math.PI / 2;
+      wheel.add(rim);
+
+      wheel.position.set(x, .58, z);
+      carVisual.add(wheel);
+      wheels.push(wheel);
+
+      return wheel;
+    }
+
+    const frontLeft = createWheel(-1.05, 1.42);
+    const frontRight = createWheel(1.05, 1.42);
+    const rearLeft = createWheel(-1.05, -1.42);
+    const rearRight = createWheel(1.05, -1.42);
+
+    // -----------------------------------------------------
+    // Car physics
+    // -----------------------------------------------------
+
+    const carBody = new CANNON.Body({
+      mass: 1250,
+      material: defaultMaterial,
+      position: new CANNON.Vec3(0, 4, 0)
+    });
+
+    carBody.addShape(
+      new CANNON.Box(new CANNON.Vec3(1.0, .5, 2.0))
+    );
+
+    carBody.linearDamping = .25;
+    carBody.angularDamping = .8;
+    carBody.allowSleep = false;
+
+    world.addBody(carBody);
+
+    const wheelBodies = [];
+    const vehicle = new CANNON.RaycastVehicle({
+      chassisBody: carBody,
+      indexRightAxis: 0,
+      indexUpAxis: 1,
+      indexForwardAxis: 2
+    });
+
+    const wheelOptions = {
+      radius: .5,
+      directionLocal: new CANNON.Vec3(0, -1, 0),
+      suspensionStiffness: 45,
+      suspensionRestLength: .42,
+      frictionSlip: 4.5,
+      dampingRelaxation: 2.3,
+      dampingCompression: 4.5,
+      maxSuspensionForce: 100000,
+      rollInfluence: .05,
+      axleLocal: new CANNON.Vec3(-1, 0, 0),
+      chassisConnectionPointLocal: new CANNON.Vec3(),
+      maxSuspensionTravel: .35,
+      customSlidingRotationalSpeed: -30,
+      useCustomSlidingRotationalSpeed: true
+    };
+
+    const wheelPositions = [
+      [-1.0, .55, 1.42],
+      [1.0, .55, 1.42],
+      [-1.0, .55, -1.42],
+      [1.0, .55, -1.42]
+    ];
+
+    for (let i = 0; i < wheelPositions.length; i++) {
+      wheelOptions.chassisConnectionPointLocal.set(
+        wheelPositions[i][0],
+        wheelPositions[i][1],
+        wheelPositions[i][2]
+      );
+
+      vehicle.addWheel(wheelOptions);
+    }
+
+    vehicle.addToWorld(world);
+
+    // -----------------------------------------------------
+    // Controls
+    // -----------------------------------------------------
+
+    const keys = {};
+
+    addEventListener("keydown", e => {
+      keys[e.code] = true;
+
+      if (e.code === "KeyC") {
+        cameraMode = (cameraMode + 1) % 3;
+      }
+
+      if (e.code === "KeyR") {
+        resetCar();
+      }
+    });
+
+    addEventListener("keyup", e => {
+      keys[e.code] = false;
+    });
+
+    let cameraMode = 0;
+
+    function resetCar() {
+      carBody.position.set(0, 5, 0);
+      carBody.velocity.set(0, 0, 0);
+      carBody.angularVelocity.set(0, 0, 0);
+      carBody.quaternion.set(0, 0, 0, 1);
+    }
+
+    // -----------------------------------------------------
+    // Game loop
+    // -----------------------------------------------------
+
+    const clock = new THREE.Clock();
+
+    function updatePhysics() {
+      const engineForce = 3600;
+      const brakeForce = 100;
+
+      let force = 0;
+
+      if (keys["KeyW"] || keys["ArrowUp"]) {
+        force = -engineForce;
+      }
+
+      if (keys["KeyS"] || keys["ArrowDown"]) {
+        force = engineForce * .55;
+      }
+
+      const steering =
+        (keys["KeyA"] || keys["ArrowLeft"] ? .45 : 0) +
+        (keys["KeyD"] || keys["ArrowRight"] ? -.45 : 0);
+
+      vehicle.setSteeringValue(steering, 0);
+      vehicle.setSteeringValue(steering, 1);
+
+      vehicle.applyEngineForce(force, 2);
+      vehicle.applyEngineForce(force, 3);
+
+      if (keys["Space"]) {
+        vehicle.setBrake(brakeForce, 0);
+        vehicle.setBrake(brakeForce, 1);
+        vehicle.setBrake(brakeForce, 2);
+        vehicle.setBrake(brakeForce, 3);
+      } else {
+        for (let i = 0; i < 4; i++) {
+          vehicle.setBrake(0, i);
+        }
+      }
+
+      // Air control and natural stabilization
+      carBody.angularVelocity.x *= .96;
+      carBody.angularVelocity.z *= .96;
+    }
+
+    function updateVisuals() {
+      carVisual.position.copy(carBody.position);
+      carVisual.quaternion.copy(carBody.quaternion);
+
+      for (let i = 0; i < vehicle.wheelInfos.length; i++) {
+        vehicle.updateWheelTransform(i);
+
+        const transform = vehicle.wheelInfos[i].worldTransform;
+        wheels[i].position.copy(transform.position);
+        wheels[i].quaternion.copy(transform.quaternion);
+      }
+
+      const speed = carBody.velocity.length() * 3.6;
+
+      document.querySelector("#speed").textContent =
+        Math.round(speed);
+
+      const roadCenter =
+        Math.sin(carBody.position.z * .025) * 16 +
+        Math.sin(carBody.position.z * .009) * 26;
+
+      const isRoad =
+        Math.abs(carBody.position.x - roadCenter) < 6;
+
+      document.querySelector("#surface").textContent =
+        isRoad ? "GRAVEL" : "OFF-ROAD";
+    }
+
+    function updateCamera() {
+      const carPosition = carVisual.position.clone();
+
+      const forward = new THREE.Vector3(0, 0, 1)
+        .applyQuaternion(carVisual.quaternion);
+
+      let desired;
+      let target;
+
+      if (cameraMode === 0) {
+        desired = carPosition
+          .clone()
+          .add(forward.clone().multiplyScalar(-8))
+          .add(new THREE.Vector3(0, 4.2, 0));
+
+        target = carPosition
+          .clone()
+          .add(new THREE.Vector3(0, 1.1, 0));
+
+        document.querySelector("#cameraName").textContent = "CHASE";
+      }
+
+      if (cameraMode === 1) {
+        desired = carPosition
+          .clone()
+          .add(forward.clone().multiplyScalar(1.3))
+          .add(new THREE.Vector3(0, 2.0, 0));
+
+        target = carPosition
+          .clone()
+          .add(forward.clone().multiplyScalar(20))
+          .add(new THREE.Vector3(0, 1.3, 0));
+
+        document.querySelector("#cameraName").textContent = "HOOD";
+      }
+
+      if (cameraMode === 2) {
+        desired = carPosition
+          .clone()
+          .add(new THREE.Vector3(8, 5, -7));
+
+        target = carPosition.clone();
+
+        document.querySelector("#cameraName").textContent = "SIDE";
+      }
+
+      camera.position.lerp(desired, .08);
+      camera.lookAt(target);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const dt = Math.min(clock.getDelta(), .033);
+
+      updatePhysics();
+      world.step(1 / 60, dt, 3);
+      updateVisuals();
+      updateCamera();
+
+      renderer.render(scene, camera);
+    }
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    resetCar();
+
+    document.querySelector("#loading").style.display = "none";
+
+    animate();
+  </script>
+</body>
+</html>
